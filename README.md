@@ -21,6 +21,53 @@ It pairs with [strata](https://github.com/martin-k-m/strata), an LSM storage
 engine written the same way. strata is the half that stores rows and survives a
 crash; quarry is the half that asks for them.
 
+## At a glance
+
+**What it is.** A SQL query engine over CSV files in about 1,500 lines of Python
+(3.11 or newer) with no dependencies: a lexer, a recursive-descent parser and an
+executor that runs the query tree as a pipeline of operators. It supports
+`SELECT`, `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`, aggregates, scalar
+functions and one `INNER` or `LEFT` join of two files.
+
+**Run it.** From a checkout, with nothing to install:
+
+```bash
+python -m quarry "SELECT name, age FROM 'examples/people.csv' WHERE age > 40 ORDER BY age DESC"
+python -m quarry          # interactive prompt
+uv sync --group dev && uv run pytest
+```
+
+**What is tested.**
+
+- An example suite pins specific behaviours.
+- Hypothesis fuzzing sends random queries and arbitrary text and requires that the
+  engine fail only with its own error types.
+- Property tests check relations that must hold, for example that a predicate and
+  its negation partition a table, and that `ORDER BY` really sorts.
+- A differential test (`tests/test_differential.py`) runs 300 seeded random
+  queries through quarry and through SQLite and compares the rows.
+- CI lints with `ruff` and runs the tests on Linux and Windows, on Python 3.11 and
+  3.15.
+
+**The hard part.** Expression evaluation. `WHERE`, `HAVING`, `ORDER BY` and a
+projected column share one evaluator, and getting aliases to resolve exactly once
+took a bug fix: an alias that shadowed a column name recursed until the stack ran
+out. A property test also found that deeply nested input could overflow the stack,
+so the parser caps nesting at 100 levels and reports a normal query error.
+
+**Limits.**
+
+- It is written to be read, not to be fast. For real work use DuckDB or
+  [sift](https://github.com/martin-k-m/sift).
+- One join of exactly two files on one equality key. No `RIGHT` or `FULL` join, no
+  subqueries, no user-defined functions.
+- There is no query planner, and sorting and the join's build side need to see
+  every input row first.
+- There are no declared types. A value is numeric when it looks like a number and
+  text otherwise. A blank field is treated as missing by aggregates but compared as
+  an empty string by `WHERE`, which differs from SQL, so the SQLite comparison
+  uses data without blanks.
+
 ## Use
 
 ```bash
@@ -148,8 +195,8 @@ in the tests rather than smoothed over.
   are numeric and skip non-numeric values. `MIN`/`MAX` ignore empty values too,
   and are numeric when every value that is left is a number, lexical otherwise:
   a column of numbers with a blank in it still compares numerically, and a
-  blank is never the answer while a real value is present. A plain column in the SELECT list
-  of an aggregate query must also appear in `GROUP BY`.
+  blank is never the answer while a real value is present. A plain column in the
+  SELECT list of an aggregate query must also appear in `GROUP BY`.
 - Ragged CSV rows. A row with fewer fields than the header reads its missing
   fields as the empty string, the same value a written-but-blank field has, and
   a row with more fields than the header ignores the surplus. Every value a
