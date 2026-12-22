@@ -8,7 +8,7 @@
 A hand-written SQL query engine, in about 1,500 lines of Python with no
 dependencies. Text goes in one end and rows come out the other, through the two
 halves every query engine has: a parser that turns SQL into a tree, and an
-executor that runs that tree as a pipeline of operators.
+executor that runs it in stages: scan, join, filter, group, sort, limit.
 
 It reads CSV because that is the least interesting choice available. The point is
 the machinery in between, written out in three files you can read in a sitting,
@@ -25,7 +25,8 @@ crash; quarry is the half that asks for them.
 
 **What it is.** A SQL query engine over CSV files in about 1,500 lines of Python
 (3.11 or newer) with no dependencies: a lexer, a recursive-descent parser and an
-executor that runs the query tree as a pipeline of operators. It supports
+executor that runs the query tree in stages: scan, join, filter, group, sort,
+limit. It supports
 `SELECT`, `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`, aggregates, scalar
 functions and one `INNER` or `LEFT` join of two files.
 
@@ -113,7 +114,7 @@ how hard each part is:
 - `parser.py`, 588 lines. Recursive descent, building a query tree. Precedence
   is expressed as the nesting of the functions rather than as a table, so the
   grammar is legible in the call structure.
-- `engine.py`, 724 lines. Runs the tree as a pipeline of operators: scan,
+- `engine.py`, 724 lines. Runs the tree in stages: scan,
   optional hash join, filter, group, sort, limit, project. Filter and limit
   stream row by row. The sort and the join build side are the steps that have to
   see every input row before they can produce the first output row, which is the
