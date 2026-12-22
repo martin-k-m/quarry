@@ -115,11 +115,9 @@ how hard each part is:
   is expressed as the nesting of the functions rather than as a table, so the
   grammar is legible in the call structure.
 - `engine.py`, 724 lines. Runs the tree in stages: scan,
-  optional hash join, filter, group, sort, limit, project. Filter and limit
-  stream row by row. The sort and the join build side are the steps that have to
-  see every input row before they can produce the first output row, which is the
-  distinction that decides what a query engine can do on a file bigger than
-  memory.
+  optional hash join, filter, group, sort, limit, project. Each step builds its full
+  list of rows before the next one starts, so nothing streams and LIMIT cuts the
+  result at the end.
 
 Two things worth reading for, because they are where the bodies are buried:
 
