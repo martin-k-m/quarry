@@ -1,11 +1,9 @@
 """Execute a parsed query against one or two CSV files.
 
-The model is the classic volcano one: a query is a pipeline of operators, each
-pulling rows from the one below it. Here that is a scan over the CSV, an optional
-hash join with a second CSV, an optional filter, an optional sort, an optional
-limit, and a final projection. Filter and limit stream row by row; sort and the
-join build side are the blocking steps, because you cannot know the first
-ordered row until you have seen the last input row.
+The query runs in stages: a scan over the CSV, an optional hash join with a second
+CSV, an optional filter, grouping or projection, an optional sort, then distinct
+and limit. Each stage builds its full list of rows before the next one starts, so
+nothing streams: LIMIT slices the finished result, and a file has to fit in memory.
 
 Every CSV value is a string. Comparisons coerce a pair to numbers when both look
 numeric and fall back to string order otherwise, so `age > 30` does the numeric
