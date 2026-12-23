@@ -1,6 +1,8 @@
 # quarry
 
-**quarry is a SQL query engine over CSV files, written by hand in about 1,500 lines of Python with no dependencies.**
+Built with Claude Code under Martin Muskov's direction.
+
+**quarry is a SQL query engine over CSV files, in about 1,500 lines of Python with no dependencies.**
 
 [![CI](https://github.com/martin-k-m/quarry/actions/workflows/ci.yml/badge.svg)](https://github.com/martin-k-m/quarry/actions/workflows/ci.yml)
 
@@ -153,7 +155,7 @@ Four small tools that each do one thing to a table of data:
 - [csvpeek](https://github.com/martin-k-m/csvpeek) profiles a file: column types, null counts, statistics.
 - [sift](https://github.com/martin-k-m/sift) queries one: filter, sort, aggregate. Filtering streams row by row.
 - [drift](https://github.com/martin-k-m/drift) compares two of them, in Rust.
-- **quarry** is the long way round, a hand-written SQL parser and executor meant to be read.
+- **quarry** is the long way round, a SQL parser and executor meant to be read.
 
 [strata](https://github.com/martin-k-m/strata) is a storage engine written in the same spirit. The two are separate programs: quarry reads CSV files.
 
