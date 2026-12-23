@@ -957,3 +957,19 @@ def test_order_by_an_alias_equal_to_the_column_it_renames(data):
     # stack ran out and escaped as a bare RecursionError.
     sql = "SELECT age AS age FROM people ORDER BY age DESC"
     assert [r["age"] for r in rows_of(sql, data)] == ["54", "42", "41", "36"]
+
+
+@pytest.mark.parametrize(
+    "where",
+    ["COUNT(*) > 1", "SUM(age) > 100", "age > 30 AND COUNT(*) > 1", "NOT COUNT(*) > 1"],
+)
+def test_an_aggregate_in_where_is_a_query_error_not_a_crash(data, where):
+    # WHERE runs per row, before any group exists. An aggregate there used to
+    # make _value and _truth call each other until RecursionError.
+    with pytest.raises(QueryError, match="not allowed in WHERE"):
+        run(f"SELECT name FROM people WHERE {where}", data)
+
+
+def test_having_still_filters_on_an_aggregate(data):
+    sql = "SELECT city, COUNT(*) AS c FROM people GROUP BY city HAVING COUNT(*) > 1"
+    assert rows_of(sql, data) == [{"city": "london", "c": "2"}]

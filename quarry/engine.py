@@ -527,7 +527,16 @@ def _value(node, row: dict[str, str], schema: Schema):
         return -_require_number(_value(node.operand, row, schema))
     if isinstance(node, Func):
         return _call_func(node, [_value(a, row, schema) for a in node.args])
-    return _truth(node, row, schema)  # a parenthesised boolean used as a value
+    if isinstance(node, (And, Or, Not, Compare, In, Like, Between)):
+        return _truth(node, row, schema)  # a parenthesised boolean used as a value
+    # _truth falls back to _value for anything it does not know, so a node that
+    # neither function handles used to bounce between them until Python raised
+    # RecursionError. An aggregate in WHERE is the way to get here.
+    if isinstance(node, Aggregate):
+        raise QueryError(
+            f"aggregate {node.name} is not allowed in WHERE; use HAVING to filter groups"
+        )
+    raise QueryError(f"cannot evaluate {type(node).__name__} as a value")
 
 
 def _in_members(node: In, valuefn) -> bool:
