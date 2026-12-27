@@ -38,6 +38,8 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `name AS n, age AS n` showed `age` twice. A column called `count` was
   overwritten by `COUNT(*)`.
 - A misspelled column in `WHERE` or `HAVING` passed when no row reached it.
+- Text after a closing quote was joined onto the field, so a stray quote closed
+  by a later one could merge rows. It is now an error.
 - A trailing `;`, `--help` and a closed pipe each ended in a confusing error.
 - `SELECT ²` raised a bare `ValueError` instead of a parse error.
 - `ORDER BY` over an `AS` alias that shadows one of the table's own column names

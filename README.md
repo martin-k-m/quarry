@@ -98,7 +98,7 @@ flowchart LR
 |---|---:|---|
 | [`quarry/lexer.py`](quarry/lexer.py) | 129 | Turns text into a flat stream of tokens |
 | [`quarry/parser.py`](quarry/parser.py) | 602 | Recursive descent. Operator precedence is the nesting of the functions, not a table |
-| [`quarry/engine.py`](quarry/engine.py) | 816 | Runs the tree in the stages above |
+| [`quarry/engine.py`](quarry/engine.py) | 824 | Runs the tree in the stages above |
 
 Each stage builds its full list of rows before the next one starts. Nothing streams, and `LIMIT` cuts the finished result.
 
@@ -134,7 +134,7 @@ Two parts are worth reading:
 - **Aggregates.** With no `GROUP BY`, the whole file is one group. `COUNT(col)` ignores empty values. `SUM` and `AVG` skip values that are not numbers. `MIN` and `MAX` ignore empty values and compare as numbers when every remaining value is one. A plain column in an aggregate query must be in `GROUP BY`.
 - **Output names.** `COUNT(*)` is `count`. Other aggregates are lower case, such as `sum(age)`. Use those names in `ORDER BY`.
 - **Ragged rows.** Missing fields read as empty. Extra fields are ignored.
-- **Broken files.** A quote that is never closed, or a header that names a column twice, is an error. The byte order mark that Excel writes is accepted.
+- **Broken files.** A quote that is never closed, text after a closing quote, or a header that names a column twice, is an error. The byte order mark that Excel writes is accepted.
 
 </details>
 
@@ -142,7 +142,7 @@ Two parts are worth reading:
 
 | What | Result |
 |---|---|
-| Full suite | 212 tests pass |
+| Full suite | 214 tests pass |
 | Comparison with SQLite (`tests/test_differential.py`) | 300 seeded random queries, the same rows from both engines |
 | Property tests with Hypothesis | For example: a predicate and its negation partition a table, and `WHERE` agrees with a separate reference |
 | Fuzzing | Random queries and arbitrary text may only fail with the engine's own error types |
@@ -181,6 +181,7 @@ The bugs the tests found are listed in [CHANGELOG.md](CHANGELOG.md) and the comm
 - There are no declared types. A text column whose values are all digits counts as numeric, so `UPPER` on it is an error.
 - A blank field is missing to aggregates but an empty string to `WHERE`. SQL would treat it as `NULL` in both.
 - `LIKE` has no `ILIKE` and no `ESCAPE` clause.
+- A stray quote at the start of a CSV field can be closed by a later quote. If a comma or a line end follows that later quote, the file is valid CSV and the lines between are read as one field, with no error.
 - The prompt has no history file, no multi-line queries, no way to change directory and no command other than `.exit`.
 
 ## Related

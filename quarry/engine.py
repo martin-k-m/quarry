@@ -187,22 +187,30 @@ def _load(token: str, base_dir: str) -> tuple[str, list[str], list[dict[str, str
             ended.append(True)
             yield from ()
 
-        reader = csv.DictReader(itertools.chain(f, mark_end()))
+        # strict refuses text after a closing quote, which is what a stray quote
+        # looks like when a later quote closes it. It cannot catch one closed by
+        # a quote at the end of a field: that is valid CSV.
+        reader = csv.DictReader(itertools.chain(f, mark_end()), strict=True)
         unclosed = f"a quoted field is never closed in {path}"
-        names = list(reader.fieldnames or [])
-        if names and ended:
-            raise QueryError(unclosed)
-        repeated = next((c for i, c in enumerate(names) if c and c in names[:i]), None)
-        if repeated is not None:
-            raise QueryError(f"{path} has the column {repeated!r} twice; rename one")
-        rows = []
-        for r in reader:
+        start = 1
+        try:
+            names = list(reader.fieldnames or [])
+            repeated = next((c for i, c in enumerate(names) if c and c in names[:i]), None)
+            if repeated is not None:
+                raise QueryError(f"{path} has the column {repeated!r} twice; rename one")
+            rows = []
+            start = reader.line_num + 1
+            for r in reader:
+                # DictReader leaves a short row's fields None and parks a long row's
+                # surplus under a None key. Normalise both, so every value downstream
+                # is a str and a missing field reads as a written-but-blank one.
+                rows.append({c: r.get(c) or "" for c in names})
+                start = reader.line_num + 1
+        except csv.Error as e:
+            # With strict, a quote still open when the file runs out arrives here.
             if ended:
-                raise QueryError(unclosed)
-            # DictReader leaves a short row's fields None and parks a long row's
-            # surplus under a None key. Normalise both, so every value downstream
-            # is a str and a missing field reads as a written-but-blank one.
-            rows.append({c: r.get(c) or "" for c in names})
+                raise QueryError(unclosed) from None
+            raise QueryError(f"{path} line {start}: {e}") from None
         return _alias(token), names, rows
 
 

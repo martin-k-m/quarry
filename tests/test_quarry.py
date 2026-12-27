@@ -1040,6 +1040,22 @@ def test_an_unclosed_quote_is_an_error_not_one_long_field(tmp_path, content):
         run("SELECT COUNT(*) FROM t", base)
 
 
+def test_a_stray_quote_that_a_later_quote_closes_is_an_error(tmp_path):
+    base = table(tmp_path, 'n,v\na,"5\nb,6\nc,7" pipe\nd,8\n')
+    with pytest.raises(QueryError, match="line 2: .*expected after"):
+        run("SELECT COUNT(*) FROM t", base)
+
+
+def test_valid_quoting_is_still_read(tmp_path):
+    base = table(tmp_path, '"a,1",b\r\n"x, y","say ""hi"""\r\n"two\nlines",""\r\n12" pipe,"end"')
+    _, rows = run("SELECT * FROM t", base)
+    assert [list(r.values()) for r in rows] == [
+        ["x, y", 'say "hi"'],
+        ["two\nlines", ""],
+        ['12" pipe', "end"],
+    ]
+
+
 def test_a_quoted_last_field_without_a_final_newline_is_read(tmp_path):
     base = table(tmp_path, 'a\n"x\ny"')
     assert column("SELECT a FROM t", base) == ["x\ny"]
