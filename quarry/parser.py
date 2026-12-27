@@ -56,7 +56,7 @@ class Column:
 
 @dataclass(frozen=True)
 class Literal:
-    value: object      # float for a number, str for a quoted string
+    value: object      # int or float for a number, str for a quoted string
     is_string: bool
 
 
@@ -230,6 +230,14 @@ class ParseError(ValueError):
     """A token that does not fit the grammar."""
 
 
+def _number(tok: Token, kind):
+    # The lexer accepts anything str.isdigit() does, "²" included.
+    try:
+        return kind(tok.text)
+    except ValueError:
+        raise ParseError(f"not a number: {tok.text[:20]!r} at column {tok.pos + 1}") from None
+
+
 class _Parser:
     def __init__(self, tokens: list[Token]):
         self.tokens = tokens
@@ -348,7 +356,7 @@ class _Parser:
             tok = self._expect(Kind.NUMBER)
             if "." in tok.text:
                 raise ParseError(f"LIMIT must be a whole number, got {tok.text}")
-            limit = int(tok.text)
+            limit = _number(tok, int)
 
         self._expect(Kind.EOF)
         return Query(columns, table, where, group_by, having, order_by, limit, join, distinct)
@@ -578,7 +586,13 @@ class _Parser:
             table, _, name = ref.partition(".")
             return Column(name, table) if "." in ref else Column(ref)
         if tok.kind is Kind.NUMBER:
-            return Literal(float(self._next().text), is_string=False)
+            self._next()
+            value = _number(tok, float)
+            # A whole number stays an int, so a long id is not rounded. Past
+            # float's range it stays inf, which arithmetic can still take.
+            if "." not in tok.text and len(tok.text) < 300:
+                value = int(tok.text)
+            return Literal(value, is_string=False)
         if tok.kind is Kind.STRING:
             return Literal(self._next().text, is_string=True)
         raise ParseError(f"unexpected {tok.text!r} at column {tok.pos + 1}")

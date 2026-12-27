@@ -2,7 +2,7 @@
 
 Built with Claude Code under Martin Muskov's direction.
 
-**quarry is a SQL query engine over CSV files, in about 1,500 lines of Python with no dependencies.**
+**quarry is a SQL query engine over CSV files, in about 1,600 lines of Python with no dependencies.**
 
 [![CI](https://github.com/martin-k-m/quarry/actions/workflows/ci.yml/badge.svg)](https://github.com/martin-k-m/quarry/actions/workflows/ci.yml)
 
@@ -34,16 +34,44 @@ ada   44
 (3 rows)
 ```
 
+Run these from the `quarry` folder. Put the whole query in one pair of double quotes. A trailing `;` is fine, and `python -m quarry --help` prints the usage.
+
 Run `python -m quarry` with no query to get a prompt. It reads one query per line, runs it against the current directory and stays open after an error. Blank lines are ignored. Quit with `.exit` or Ctrl-D.
 
 A bare table name means `name.csv` in the current directory, so `FROM people` reads `people.csv`. A path needs single quotes, as above.
 
-A join of two files looks like this:
+Join the two sample files:
 
-```sql
-SELECT people.name, cities.country
-FROM people LEFT JOIN cities ON people.city = cities.city
-ORDER BY people.name
+```bash
+python -m quarry "SELECT people.name, cities.country FROM 'examples/people.csv' LEFT JOIN 'examples/cities.csv' ON people.city = cities.city ORDER BY people.name"
+```
+
+```
+people.name  cities.country
+-----------  --------------
+ada          uk            
+bob          fr            
+cara         uk            
+dan          us            
+eve          fr            
+
+(5 rows)
+```
+
+Count the people in each city and average their ages:
+
+```bash
+python -m quarry "SELECT city, COUNT(*), AVG(age) FROM 'examples/people.csv' GROUP BY city ORDER BY avg(age) DESC"
+```
+
+```
+city     count  avg(age)
+-------  -----  --------
+london   2      47.5    
+paris    2      46      
+oakland  1      38      
+
+(3 rows)
 ```
 
 ## How it works
@@ -68,9 +96,9 @@ flowchart LR
 
 | File | Lines | What it does |
 |---|---:|---|
-| [`quarry/lexer.py`](quarry/lexer.py) | 128 | Turns text into a flat stream of tokens |
-| [`quarry/parser.py`](quarry/parser.py) | 588 | Recursive descent. Operator precedence is the nesting of the functions, not a table |
-| [`quarry/engine.py`](quarry/engine.py) | 731 | Runs the tree in the stages above |
+| [`quarry/lexer.py`](quarry/lexer.py) | 129 | Turns text into a flat stream of tokens |
+| [`quarry/parser.py`](quarry/parser.py) | 602 | Recursive descent. Operator precedence is the nesting of the functions, not a table |
+| [`quarry/engine.py`](quarry/engine.py) | 816 | Runs the tree in the stages above |
 
 Each stage builds its full list of rows before the next one starts. Nothing streams, and `LIMIT` cuts the finished result.
 
@@ -95,7 +123,9 @@ Two parts are worth reading:
 <details>
 <summary>The exact rules</summary>
 
-- **Types.** There is no schema. A comparison is numeric when both sides look like numbers and textual otherwise. Every value a query returns is a string.
+- **Types.** There is no schema. A comparison is numeric when both sides look like numbers and textual otherwise. `nan`, `inf` and `12_34` are text. Two whole numbers compare exactly, however long. Every value a query returns is a string.
+- **Order.** `ORDER BY` puts blanks first, then numbers, then text.
+- **Names.** Two different columns in one `SELECT` cannot share a name. A misspelled column is an error even when no row would reach it.
 - **Joins.** Output columns are named `table.column`. A bare name works when only one side has it. With `LEFT JOIN`, a row with no match appears once with the right columns empty.
 - **Arithmetic** needs numbers. Division by zero and a non-numeric operand are query errors. A computed column is named from its text, such as `age * 2`, unless you use `AS`.
 - **Functions.** A text function on a number, or a numeric function on text, is a query error. `COALESCE` returns the first argument that is neither missing nor empty.
@@ -104,6 +134,7 @@ Two parts are worth reading:
 - **Aggregates.** With no `GROUP BY`, the whole file is one group. `COUNT(col)` ignores empty values. `SUM` and `AVG` skip values that are not numbers. `MIN` and `MAX` ignore empty values and compare as numbers when every remaining value is one. A plain column in an aggregate query must be in `GROUP BY`.
 - **Output names.** `COUNT(*)` is `count`. Other aggregates are lower case, such as `sum(age)`. Use those names in `ORDER BY`.
 - **Ragged rows.** Missing fields read as empty. Extra fields are ignored.
+- **Broken files.** A quote that is never closed, or a header that names a column twice, is an error. The byte order mark that Excel writes is accepted.
 
 </details>
 
@@ -111,13 +142,13 @@ Two parts are worth reading:
 
 | What | Result |
 |---|---|
-| Full suite | 179 tests pass |
+| Full suite | 212 tests pass |
 | Comparison with SQLite (`tests/test_differential.py`) | 300 seeded random queries, the same rows from both engines |
 | Property tests with Hypothesis | For example: a predicate and its negation partition a table, and `WHERE` agrees with a separate reference |
 | Fuzzing | Random queries and arbitrary text may only fail with the engine's own error types |
 | Platforms | CI runs `ruff` and the tests on Linux and Windows, on Python 3.11 and 3.15 |
 
-The count was run on Linux with Python 3.13 at commit `8f39e94`.
+The count was run on Linux with Python 3.13 on 26 December 2026.
 
 The SQLite comparison covers filters, joins, grouping with `HAVING`, `DISTINCT` and arithmetic. It does not generate `ORDER BY` or `LIMIT`. Its data has no blank fields and no columns that mix numbers and text, because quarry treats those differently on purpose.
 
@@ -143,6 +174,10 @@ The bugs the tests found are listed in [CHANGELOG.md](CHANGELOG.md) and the comm
 - No subqueries, so no `IN (SELECT ...)`. No user-defined functions and no string concatenation.
 - No `IS NULL` and no `COUNT(DISTINCT col)`.
 - `ORDER BY` takes one key. On a grouped query it must be a selected output column, not arithmetic.
+- A column whose name has a space, or is a keyword such as `on` or `order`, cannot be named in a query. There are no quoted identifiers, so `'first name'` is a piece of text, not a column. `SELECT *` still shows it.
+- Arithmetic, `SUM` and `AVG` use floating point, so whole numbers past 2^53 are rounded there.
+- `SUM` over no values is `0`, where SQL gives `NULL`.
+- `MIN` and `MAX` of a column that mixes numbers and text compare everything as text, so the order differs from `ORDER BY`.
 - There are no declared types. A text column whose values are all digits counts as numeric, so `UPPER` on it is an error.
 - A blank field is missing to aggregates but an empty string to `WHERE`. SQL would treat it as `NULL` in both.
 - `LIKE` has no `ILIKE` and no `ESCAPE` clause.

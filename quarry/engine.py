@@ -17,8 +17,11 @@ side has it; a name both sides carry is ambiguous and must be qualified.
 from __future__ import annotations
 
 import csv
+import itertools
 import os
 import re
+from dataclasses import fields as dataclass_fields
+from dataclasses import is_dataclass
 
 from .parser import (
     Aggregate,
@@ -111,6 +114,9 @@ def _item_name(item) -> str:
 # ── Entry point ──────────────────────────────────────────────────────────────
 def execute(query: Query, base_dir: str = ".") -> tuple[list[str], list[dict[str, str]]]:
     schema, rows = _build_source(query, base_dir)
+    _check_output_names(query.columns)
+    _check_predicate(query.where, schema, "WHERE")
+    _check_predicate(query.having, schema, "HAVING")
 
     if query.where is not None:
         rows = [r for r in rows if _truth(query.where, r, schema)]
@@ -127,19 +133,77 @@ def execute(query: Query, base_dir: str = ".") -> tuple[list[str], list[dict[str
     return out_cols, result
 
 
+def _walk(node):
+    # Every node of an expression tree, including the node itself.
+    yield node
+    if is_dataclass(node):
+        for f in dataclass_fields(node):
+            yield from _walk(getattr(node, f.name))
+    elif isinstance(node, tuple):
+        for item in node:
+            yield from _walk(item)
+
+
+def _check_predicate(tree, schema: Schema, clause: str) -> None:
+    # AND and OR stop early and an empty table evaluates nothing, so a misspelled
+    # name would otherwise pass whenever no row happens to reach it.
+    for node in _walk(tree):
+        if isinstance(node, Column):
+            schema.resolve(node.ref)
+        elif isinstance(node, Func) and node.name not in _SCALAR_FUNCS:
+            raise QueryError(f"unknown function {node.name.upper()}")
+        elif isinstance(node, Aggregate) and clause == "WHERE":
+            raise QueryError(
+                f"aggregate {node.name} is not allowed in WHERE; use HAVING to filter groups"
+            )
+
+
+def _check_output_names(columns) -> None:
+    # Rows are keyed by output name, so a second column with the same name would
+    # silently replace the first.
+    seen: dict = {}
+    for item in columns:
+        if item == "*":
+            continue
+        name = _item_name(item)
+        if seen.setdefault(name, _item_expr(item)) != _item_expr(item):
+            raise QueryError(f"two columns are both named {name!r}; rename one with AS")
+
+
 # ── Scan and join ────────────────────────────────────────────────────────────
 def _load(token: str, base_dir: str) -> tuple[str, list[str], list[dict[str, str]]]:
     path = _resolve(token, base_dir)
     if not os.path.isfile(path):
         raise QueryError(f"no such table: {path}")
-    with open(path, newline="", encoding="utf-8") as f:
-        reader = csv.DictReader(f)
-        fields = list(reader.fieldnames or [])
-        # DictReader leaves a short row's fields None and parks a long row's
-        # surplus under a None key. Normalise both, so every value downstream is
-        # a str and a missing field reads as a written-but-blank one.
-        rows = [{c: r.get(c) or "" for c in fields} for r in reader]
-        return _alias(token), fields, rows
+    # utf-8-sig drops the byte order mark Excel writes, which would otherwise
+    # become part of the first column's name.
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        # The csv module returns a record as soon as its last line is read. One
+        # that arrives after the file has run out had a quote left open, and
+        # holds every line after that quote as a single field.
+        ended: list[bool] = []
+
+        def mark_end():
+            ended.append(True)
+            yield from ()
+
+        reader = csv.DictReader(itertools.chain(f, mark_end()))
+        unclosed = f"a quoted field is never closed in {path}"
+        names = list(reader.fieldnames or [])
+        if names and ended:
+            raise QueryError(unclosed)
+        repeated = next((c for i, c in enumerate(names) if c and c in names[:i]), None)
+        if repeated is not None:
+            raise QueryError(f"{path} has the column {repeated!r} twice; rename one")
+        rows = []
+        for r in reader:
+            if ended:
+                raise QueryError(unclosed)
+            # DictReader leaves a short row's fields None and parks a long row's
+            # surplus under a None key. Normalise both, so every value downstream
+            # is a str and a missing field reads as a written-but-blank one.
+            rows.append({c: r.get(c) or "" for c in names})
+        return _alias(token), names, rows
 
 
 def _build_source(query: Query, base_dir: str):
@@ -213,7 +277,7 @@ def _join_side(col: Column, la, lf, ra, rf) -> tuple[str, str]:
 def _norm(v):
     # A join key that matches the way `=` compares: numeric when the value looks
     # numeric, lexical otherwise, so "6" and "6.0" join but "6" and "abc" do not.
-    f = _as_float(v)
+    f = _as_number(v)
     return ("n", f) if f is not None else ("s", str(v))
 
 
@@ -330,7 +394,7 @@ def _aggregate(query: Query, rows, schema: Schema):
     for key, members in groups.items():
         group_row = dict(zip(group_keys, key, strict=True))
         for a in aggs:
-            group_row[a.name] = _compute(a, members, agg_keys[a.name])
+            group_row[a] = _compute(a, members, agg_keys[a.name])
         if query.having is not None and not _group_truth(query.having, group_row, schema):
             continue
         result_rows.append(_project_group(query.columns, group_row, schema))
@@ -352,7 +416,7 @@ def _project_group(columns, group_row, schema: Schema) -> dict:
         expr = _item_expr(item)
         name = _item_name(item)
         if isinstance(expr, Aggregate):
-            out[name] = group_row[expr.name]
+            out[name] = group_row[expr]
         elif isinstance(expr, str):
             out[name] = group_row[schema.resolve(expr)]
         else:
@@ -409,7 +473,7 @@ def _compute(agg: Aggregate, members: list, key: str) -> str:
         return ""
     numeric = all(_as_float(v) is not None for v in values)
     if numeric:
-        return (min if agg.func == "min" else max)(values, key=_as_float)
+        return (min if agg.func == "min" else max)(values, key=_as_number)
     return (min if agg.func == "min" else max)(values)
 
 
@@ -446,7 +510,7 @@ def _group_truth(node, group_row: dict, schema: Schema) -> bool:
 
 def _group_value(node, group_row: dict, schema: Schema):
     if isinstance(node, Aggregate):
-        return group_row[node.name]
+        return group_row[node]
     if isinstance(node, Column):
         key = schema.resolve(node.ref)
         if key not in group_row:
@@ -596,7 +660,7 @@ def _like_to_regex(pattern: str) -> str:
 
 
 def _compare(op: str, a, b) -> bool:
-    fa, fb = _as_float(a), _as_float(b)
+    fa, fb = _as_number(a), _as_number(b)
     if fa is not None and fb is not None:
         a, b = fa, fb
     else:
@@ -712,20 +776,41 @@ def _fmt_value(v) -> str:
     return str(v)
 
 
+def _sort_key(v) -> tuple[int, object]:
+    # Blanks, then numbers, then text, the order SQLite gives NULL, numbers and
+    # text. One blank or "n/a" must not turn a numeric column into text order.
+    if v == "":
+        return (0, "")
+    number = _as_number(v)
+    return (1, number) if number is not None else (2, str(v))
+
+
 def _sorted_rows(rows, valuefn, descending: bool):
-    # valuefn maps a row to the scalar it sorts by. Sort numerically when every
-    # value is a number, lexically otherwise, matching how comparisons behave.
-    vals = [valuefn(r) for r in rows]
-    numeric = all(_as_float(v) is not None for v in vals)
-    keyf = (lambda pair: _as_float(pair[1])) if numeric else (lambda pair: str(pair[1]))
-    ordered = sorted(zip(rows, vals, strict=True), key=keyf, reverse=descending)
-    return [r for r, _ in ordered]
+    # valuefn maps a row to the scalar it sorts by.
+    return sorted(rows, key=lambda r: _sort_key(valuefn(r)), reverse=descending)
 
 
 def _as_float(x):
     if isinstance(x, (int, float)):
         return float(x)
+    # float() also accepts "nan", "inf" and "12_34". In a data file those are a
+    # name and an identifier, not numbers.
+    if isinstance(x, str) and ("_" in x or not any(c.isdigit() for c in x)):
+        return None
     try:
         return float(x)
     except (TypeError, ValueError):
         return None
+
+
+def _as_number(x):
+    # Like _as_float, but a whole number stays an int, so that two long ids that
+    # round to the same float still compare as different.
+    if isinstance(x, int):
+        return x
+    if isinstance(x, str) and "_" not in x:
+        try:
+            return int(x)
+        except ValueError:
+            pass
+    return _as_float(x)
