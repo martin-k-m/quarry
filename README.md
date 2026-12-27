@@ -142,13 +142,13 @@ Two parts are worth reading:
 
 | What | Result |
 |---|---|
-| Full suite | 214 tests pass |
+| Full suite | 215 tests pass |
 | Comparison with SQLite (`tests/test_differential.py`) | 300 seeded random queries, the same rows from both engines |
 | Property tests with Hypothesis | For example: a predicate and its negation partition a table, and `WHERE` agrees with a separate reference |
 | Fuzzing | Random queries and arbitrary text may only fail with the engine's own error types |
 | Platforms | CI runs `ruff` and the tests on Linux and Windows, on Python 3.11 and 3.15 |
 
-The count was run on Linux with Python 3.13 on 26 December 2026.
+The count was run on Linux with Python 3.13 on 27 December 2026.
 
 The SQLite comparison covers filters, joins, grouping with `HAVING`, `DISTINCT` and arithmetic. It does not generate `ORDER BY` or `LIMIT`. Its data has no blank fields and no columns that mix numbers and text, because quarry treats those differently on purpose.
 

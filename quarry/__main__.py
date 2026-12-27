@@ -72,6 +72,9 @@ def main(argv: list[str] | None = None) -> int:
     if argv[0] in ("-h", "--help"):
         print(USAGE)
         return 0
+    if argv[0].startswith("-"):  # no query starts with a dash
+        print(f"error: unknown option {argv[0]}; try --help", file=sys.stderr)
+        return 2
     if len(argv) > 1:
         print("error: pass the whole query as one quoted argument", file=sys.stderr)
         return 2
