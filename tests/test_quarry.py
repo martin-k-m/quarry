@@ -1151,3 +1151,8 @@ def test_a_number_python_cannot_read_is_a_parse_error(data, sql):
 
 def test_a_very_long_literal_is_still_just_a_large_number(data):
     assert len(rows_of("SELECT name FROM people WHERE age + 0 < " + "9" * 5000, data)) == 4
+
+
+def test_cli_unknown_option_is_named(capsys):
+    assert main(["--wat"]) == 2
+    assert "unknown option --wat" in capsys.readouterr().err

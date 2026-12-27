@@ -27,6 +27,8 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and the one-shot command line entry point. Line coverage is now 99%.
 
 ### Fixed
+- An unknown option such as `--version` was read as a query and answered
+  `expected SELECT at column 1`. It now names the option and exits 2.
 - `ORDER BY` sorted a numeric column as text when one cell was blank or `n/a`,
   putting 10 before 9.
 - `nan`, `inf` and `12_34` were read as numbers, so `name = 'Nan'` matched
