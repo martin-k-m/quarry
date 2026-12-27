@@ -56,7 +56,8 @@ def tokenize(sql: str) -> list[Token]:
     while i < n:
         c = sql[i]
 
-        if c.isspace():
+        # One semicolon may end the statement, as most SQL tools allow.
+        if c.isspace() or (c == ";" and not sql[i + 1:].strip()):
             i += 1
             continue
 

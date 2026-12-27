@@ -27,6 +27,21 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and the one-shot command line entry point. Line coverage is now 99%.
 
 ### Fixed
+- `ORDER BY` sorted a numeric column as text when one cell was blank or `n/a`,
+  putting 10 before 9.
+- `nan`, `inf` and `12_34` were read as numbers, so `name = 'Nan'` matched
+  nothing and one `nan` cell turned `SUM` into `nan`.
+- Long whole numbers were compared as floats, so `id = 1234567890123456789`
+  also matched `...788`.
+- A byte order mark hid the first column. A quote that was never closed
+  swallowed the rest of the file. A repeated header name lost a column.
+- `name AS n, age AS n` showed `age` twice. A column called `count` was
+  overwritten by `COUNT(*)`.
+- A misspelled column in `WHERE` or `HAVING` passed when no row reached it.
+- Text after a closing quote was joined onto the field, so a stray quote closed
+  by a later one could merge rows. It is now an error.
+- A trailing `;`, `--help` and a closed pipe each ended in a confusing error.
+- `SELECT ²` raised a bare `ValueError` instead of a parse error.
 - `ORDER BY` over an `AS` alias that shadows one of the table's own column names
   (`SELECT age AS age FROM people ORDER BY age`, or a swapped
   `SELECT a AS b, b AS a ... ORDER BY a`) no longer recurses until the

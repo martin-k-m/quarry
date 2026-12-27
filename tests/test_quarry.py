@@ -1,8 +1,13 @@
 import io
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from quarry import LexError, ParseError, QueryError, run
+from quarry.__main__ import main
 
 CSV = """\
 name,age,city
@@ -973,3 +978,176 @@ def test_an_aggregate_in_where_is_a_query_error_not_a_crash(data, where):
 def test_having_still_filters_on_an_aggregate(data):
     sql = "SELECT city, COUNT(*) AS c FROM people GROUP BY city HAVING COUNT(*) > 1"
     assert rows_of(sql, data) == [{"city": "london", "c": "2"}]
+
+
+# ── inputs that used to give a wrong answer or a confusing failure ───────────
+def table(tmp_path, content, name="t.csv"):
+    (tmp_path / name).write_bytes(content.encode())
+    return str(tmp_path)
+
+
+def column(sql, base):
+    cols, rows = run(sql, base)
+    return [r[cols[0]] for r in rows]
+
+
+def test_a_blank_cell_does_not_turn_order_by_into_text_order(tmp_path):
+    base = table(tmp_path, "x,y\n10,a\n9,b\n,c\n")
+    assert column("SELECT x FROM t ORDER BY x", base) == ["", "9", "10"]
+    assert column("SELECT x FROM t ORDER BY x DESC", base) == ["10", "9", ""]
+
+
+def test_numbers_sort_as_numbers_beside_text(tmp_path):
+    base = table(tmp_path, "x\n10\nn/a\n9\n")
+    assert column("SELECT x FROM t ORDER BY x", base) == ["9", "10", "n/a"]
+
+
+@pytest.mark.parametrize("word", ["Nan", "nan", "inf", "Infinity"])
+def test_words_that_float_accepts_are_text(tmp_path, word):
+    base = table(tmp_path, f"name\n{word}\nbob\n")
+    assert column(f"SELECT name FROM t WHERE name = '{word}'", base) == [word]
+    assert column(f"SELECT UPPER(name) FROM t WHERE name = '{word}'", base) == [word.upper()]
+
+
+def test_nan_does_not_poison_sum_and_avg(tmp_path):
+    base = table(tmp_path, "n\n3\nnan\n1\n")
+    assert rows_of("SELECT SUM(n) AS s, AVG(n) AS a FROM t", base) == [{"s": "4", "a": "2"}]
+
+
+def test_an_underscore_identifier_is_not_a_number(tmp_path):
+    base = table(tmp_path, "sku\n12_34\n")
+    assert column("SELECT sku FROM t WHERE sku = 1234", base) == []
+
+
+def test_long_integer_ids_compare_exactly(tmp_path):
+    base = table(tmp_path, "id\n1234567890123456789\n1234567890123456788\n")
+    assert column("SELECT id FROM t WHERE id = 1234567890123456789", base) == [
+        "1234567890123456789"
+    ]
+    assert column("SELECT id FROM t ORDER BY id", base)[0] == "1234567890123456788"
+    assert column("SELECT MAX(id) FROM t", base) == ["1234567890123456789"]
+
+
+def test_an_excel_byte_order_mark_does_not_rename_the_first_column(tmp_path):
+    base = table(tmp_path, "\ufeffid,v\n1,x\n")
+    assert column("SELECT id FROM t", base) == ["1"]
+
+
+@pytest.mark.parametrize("content", ['a,b\n1,"x\n2,y\n3,z\n', 'a,"b\n1,2\n'])
+def test_an_unclosed_quote_is_an_error_not_one_long_field(tmp_path, content):
+    base = table(tmp_path, content)
+    with pytest.raises(QueryError, match="never closed"):
+        run("SELECT COUNT(*) FROM t", base)
+
+
+def test_a_stray_quote_that_a_later_quote_closes_is_an_error(tmp_path):
+    base = table(tmp_path, 'n,v\na,"5\nb,6\nc,7" pipe\nd,8\n')
+    with pytest.raises(QueryError, match="line 2: .*expected after"):
+        run("SELECT COUNT(*) FROM t", base)
+
+
+def test_valid_quoting_is_still_read(tmp_path):
+    base = table(tmp_path, '"a,1",b\r\n"x, y","say ""hi"""\r\n"two\nlines",""\r\n12" pipe,"end"')
+    _, rows = run("SELECT * FROM t", base)
+    assert [list(r.values()) for r in rows] == [
+        ["x, y", 'say "hi"'],
+        ["two\nlines", ""],
+        ['12" pipe', "end"],
+    ]
+
+
+def test_a_quoted_last_field_without_a_final_newline_is_read(tmp_path):
+    base = table(tmp_path, 'a\n"x\ny"')
+    assert column("SELECT a FROM t", base) == ["x\ny"]
+
+
+def test_a_repeated_header_name_is_an_error(tmp_path):
+    base = table(tmp_path, "a,a,b\n1,2,3\n")
+    with pytest.raises(QueryError, match="'a' twice"):
+        run("SELECT * FROM t", base)
+
+
+@pytest.mark.parametrize(
+    "items", ["name AS n, age AS n", "UPPER(name) AS age, age", "name, age AS name"]
+)
+def test_two_different_columns_may_not_share_a_name(data, items):
+    with pytest.raises(QueryError, match="both named"):
+        run(f"SELECT {items} FROM people", data)
+
+
+def test_a_column_called_count_is_not_overwritten_by_count_star(tmp_path):
+    base = table(tmp_path, "count,v\n7,a\n7,b\n")
+    assert rows_of("SELECT count AS k, COUNT(*) FROM t GROUP BY count", base) == [
+        {"k": "7", "count": "2"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT name FROM people WHERE age > 999 AND nope = 1",
+        "SELECT name FROM people WHERE age > 0 OR nope = 1",
+        "SELECT city, COUNT(*) FROM people WHERE age > 999 GROUP BY city HAVING nope > 1",
+    ],
+)
+def test_a_misspelled_column_is_an_error_even_if_no_row_reaches_it(data, sql):
+    with pytest.raises(QueryError, match="unknown column 'nope'"):
+        run(sql, data)
+
+
+@pytest.mark.parametrize(
+    "where, message",
+    [("NOPE(age) = 1", "unknown function"), ("COUNT(*) > 1", "not allowed in WHERE")],
+)
+def test_where_is_checked_on_an_empty_table(tmp_path, where, message):
+    base = table(tmp_path, "age\n")
+    with pytest.raises(QueryError, match=message):
+        run(f"SELECT age FROM t WHERE {where}", base)
+
+
+def test_one_trailing_semicolon_is_accepted(data):
+    assert len(rows_of("SELECT * FROM people;  ", data)) == 4
+    with pytest.raises(LexError):
+        run("SELECT * FROM people; SELECT 1", data)
+
+
+@pytest.mark.parametrize("flag", ["-h", "--help"])
+def test_help_prints_usage(flag, capsys):
+    assert main([flag]) == 0
+    assert "usage:" in capsys.readouterr().out
+
+
+def test_an_unquoted_query_says_to_quote_it(capsys):
+    assert main(["select", "name", "from", "people"]) == 2
+    assert "one quoted argument" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("n", [3, 100_000])
+def test_a_closed_pipe_is_silent(tmp_path, n):
+    base = table(tmp_path, "a\n" + "x\n" * n)
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).parents[1])}
+    p = subprocess.Popen(
+        [sys.executable, "-m", "quarry", "SELECT a FROM t"],
+        cwd=base, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    p.stdout.close()
+    err = p.stderr.read()
+    p.stderr.close()
+    assert (p.wait(), err) == (0, b"")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT ² FROM people",
+        "SELECT name FROM people LIMIT ²",
+        "SELECT name FROM people LIMIT " + "1" * 5000,
+    ],
+)
+def test_a_number_python_cannot_read_is_a_parse_error(data, sql):
+    with pytest.raises(ParseError, match="not a number"):
+        run(sql, data)
+
+
+def test_a_very_long_literal_is_still_just_a_large_number(data):
+    assert len(rows_of("SELECT name FROM people WHERE age + 0 < " + "9" * 5000, data)) == 4
